@@ -393,7 +393,16 @@ class FloatWindow : Form {
  readonly Label title, count; readonly Button listButton,refresh,close; readonly Label[] value=new Label[4], name=new Label[4];
  readonly System.Windows.Forms.Timer timer=new System.Windows.Forms.Timer(), hotplug=new System.Windows.Forms.Timer();
  readonly ToolTip tip=new ToolTip();
- Snapshot data=new Snapshot(); bool busy,again,loaded,editing; Form list; ListView view; Label listInfo; Button rename;
+ Snapshot data=new Snapshot(); bool busy,again,loaded,editing;
+ public bool Scanned {get;private set;}
+ public Snapshot Data {get{return data;}}
+ public event Action DataChanged;
+ public string DisplayLabel(Reading r){return aliases.Display(r);}
+ public void RefreshReadings(){Reload();}
+ public void OpenDevices(Form owner){ShowList(owner);}
+ public void CloseDevices(){if(list!=null&&!list.IsDisposed)list.Close();}
+ public void StartMonitoring(){if(loaded)return;loaded=true;Reload();timer.Start();}
+ Form list; ListView view; Label listInfo; Button rename;
  readonly DeviceAliases aliases=new DeviceAliases(DeviceAliases.LocalPath());
  [DllImport("user32.dll")] static extern bool ReleaseCapture();
  [DllImport("user32.dll",CharSet=CharSet.Auto)] static extern IntPtr SendMessage(IntPtr h,int m,IntPtr a,IntPtr b);
@@ -413,7 +422,7 @@ class FloatWindow : Form {
    title=Lab("外设电量",12,5,111,28,13,TextFg,true);
    listButton=Btn("设备列表","设备列表",140,77);refresh=Btn("刷新","刷新电量",223,48);close=Btn("×","关闭悬浮窗",278,32);
    tip.SetToolTip(title,"按住这里可拖动悬浮窗");tip.SetToolTip(refresh,"立即读取设备电量");
-   close.Click+=(s,e)=>Close();refresh.Click+=(s,e)=>Reload(); listButton.Click+=(s,e)=>ShowList();
+   close.Click+=(s,e)=>Close();refresh.Click+=(s,e)=>Reload(); listButton.Click+=(s,e)=>ShowList(this);
    title.MouseDown+=Drag;MouseDown+=Drag;
    for(int i=0;i<4;i++){
       name[i]=Lab("",13,38+i*26,220,24,10,TextFg);
@@ -423,7 +432,7 @@ class FloatWindow : Form {
    count=Lab("正在读取设备…",13,118,294,21,9,Dim);
    timer.Interval=120000;timer.Tick+=(s,e)=>Reload(); hotplug.Interval=1000;
    hotplug.Tick+=(s,e)=>{hotplug.Stop();Reload();};
-   Shown+=(s,e)=>{ var b=Screen.FromPoint(Cursor.Position).WorkingArea;Location=new Point(b.Right-Width-18,b.Top+20);loaded=true;Reload();timer.Start(); };
+   Shown+=(s,e)=>{ var b=Screen.FromPoint(Cursor.Position).WorkingArea;Location=new Point(b.Right-Width-18,b.Top+20);Present(); };
    FormClosed+=(s,e)=>{timer.Dispose();hotplug.Dispose();tip.Dispose();};
  }
  void Drag(object s,MouseEventArgs e){if(e.Button!=MouseButtons.Left)return;ReleaseCapture();SendMessage(Handle,0xA1,new IntPtr(2),IntPtr.Zero);}
@@ -434,7 +443,7 @@ class FloatWindow : Form {
  protected override void OnPaint(PaintEventArgs e){base.OnPaint(e);using(var p=new Pen(Line))e.Graphics.DrawRectangle(p,0,0,Width-1,Height-1);}
  async void Reload(){
    if(busy){again=true;return;} busy=true;refresh.Enabled=false;
-   try {data=await Task.Run(()=>Snapshot.Read());if(IsDisposed)return;if(!editing)Present();}
+   try {data=await Task.Run(()=>Snapshot.Read());if(IsDisposed)return;Scanned=true;if(!editing)Present();}
    catch {if(!IsDisposed)count.Text="读取失败，请刷新重试";}
    finally {busy=false;if(!IsDisposed){refresh.Enabled=true;if(again){again=false;Reload();}}}
  }
@@ -457,9 +466,9 @@ class FloatWindow : Form {
       "识别 "+data.Rows.Count+" · 有电量 "+data.Rows.Count(x=>x.Level>=0)+" · "+DateTime.Now.ToString("HH:mm"));
    ClientSize=new Size(ClientSize.Width,count.Bottom+(int)(7*scale));
    var b=Screen.FromControl(this).WorkingArea; if(Bottom>b.Bottom)Top=Math.Max(b.Top,b.Bottom-Height);
-   FillList();
+   FillList(); if(DataChanged!=null)DataChanged();
  }
- void ShowList(){
+ void ShowList(Form owner){
    if(list!=null&&!list.IsDisposed){list.Activate();return;}
    list=new Form{Text="已识别设备",Icon=this.Icon,ClientSize=new Size(665,330),MinimumSize=new Size(590,260),StartPosition=FormStartPosition.CenterParent,Font=new Font("Microsoft YaHei UI",9),BackColor=Bg,ForeColor=TextFg,TopMost=true};
    view=new ListView{Dock=DockStyle.Fill,View=View.Details,FullRowSelect=true,HeaderStyle=ColumnHeaderStyle.Nonclickable,
@@ -473,7 +482,7 @@ class FloatWindow : Form {
    listInfo=new Label{Dock=DockStyle.Fill,Padding=new Padding(7,0,0,0),TextAlign=ContentAlignment.MiddleLeft,ForeColor=Dim,AutoEllipsis=true};
    rename=new Button{Text="重命名",AccessibleName="重命名设备",Dock=DockStyle.Right,Width=88,FlatStyle=FlatStyle.Flat,BackColor=Color.FromArgb(31,50,59),ForeColor=TextFg,Enabled=false};
    rename.Click+=(s,e)=>RenameSelected();strip.Controls.Add(listInfo);strip.Controls.Add(rename);
-   list.Controls.Add(view);list.Controls.Add(strip);FillList();list.Show(this);
+   list.Controls.Add(view);list.Controls.Add(strip);FillList();if(owner!=null&&owner.Visible)list.Show(owner);else{list.StartPosition=FormStartPosition.CenterScreen;list.Show();}
  }
 
  void RenameSelected(){
@@ -510,6 +519,283 @@ class FloatWindow : Form {
    listInfo.Text=data.Rows.Count==0?"暂无可列出的设备。请连接设备后点「刷新」。":"选中一项即可改昵称。原名保留，昵称只存在本机。";
  }
 }
+
+sealed class TrayPreferences {
+ readonly string path;
+ public TrayPreferences(string p){path=p;}
+ public bool FloatEnabled {get {try{return File.Exists(path)&&File.ReadAllText(path).Trim()=="float=on";}catch{return false;}}}
+ public void Save(bool on){
+   Directory.CreateDirectory(Path.GetDirectoryName(path));
+   string tmp=path+"."+Guid.NewGuid().ToString("N")+".tmp";
+   try{File.WriteAllText(tmp,on?"float=on":"float=off");if(File.Exists(path))File.Replace(tmp,path,null);else File.Move(tmp,path);}
+   finally{if(File.Exists(tmp))File.Delete(tmp);}
+ }
+ public static string LocalPath(){return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"PeripheralBatteryDesk","tray-preferences.txt");}
+}
+sealed class ShellIcon:NativeWindow,IDisposable {
+ const int Callback=0x824B;
+ const uint IconId=47;
+ readonly Icon image;
+ readonly int taskbar;
+ internal static readonly int OpenMsg=RegisterWindowMessage("PeripheralBatteryFloat.OpenSettings.23");
+ bool added,modern;
+ public event Action Open,Hover,Leave,Motion;
+ public event Action<Point> Menu;
+ [StructLayout(LayoutKind.Sequential,CharSet=CharSet.Unicode)] struct Data {
+   public uint size;public IntPtr hwnd;public uint id,flags,message;public IntPtr icon;
+   [MarshalAs(UnmanagedType.ByValTStr,SizeConst=128)]public string tip;
+   public uint state,mask;
+   [MarshalAs(UnmanagedType.ByValTStr,SizeConst=256)]public string info;
+   public uint version;
+   [MarshalAs(UnmanagedType.ByValTStr,SizeConst=64)]public string infoTitle;
+   public uint infoFlags;public Guid guid;public IntPtr balloon;
+ }
+ [StructLayout(LayoutKind.Sequential)] struct Identifier {public uint size;public IntPtr hwnd;public uint id;public Guid guid;}
+ [StructLayout(LayoutKind.Sequential)] struct Rect {public int l,t,r,b;}
+ [DllImport("shell32.dll",CharSet=CharSet.Unicode)] static extern bool Shell_NotifyIcon(uint code,ref Data data);
+ [DllImport("shell32.dll")] static extern int Shell_NotifyIconGetRect(ref Identifier id,out Rect rect);
+ [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern int RegisterWindowMessage(string s);
+ [DllImport("user32.dll")] static extern bool PostMessage(IntPtr w,int m,IntPtr a,IntPtr b);
+ [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr w);
+ public ShellIcon(Icon i){
+   image=i;taskbar=RegisterWindowMessage("TaskbarCreated"); CreateHandle(new CreateParams{Caption="PeripheralBattery.Tray",Style=0});
+ }
+ Data Item() {return new Data{size=(uint)Marshal.SizeOf(typeof(Data)),hwnd=Handle,id=IconId,flags=7,message=Callback,icon=image.Handle,tip="外设电量",info="",infoTitle=""};}
+ public bool Ensure(){
+   if(added)return true;var data=Item();added=Shell_NotifyIcon(0,ref data);
+   if(added){data.version=4;modern=Shell_NotifyIcon(4,ref data);}
+   return added;
+ }
+ public Rectangle Bounds() {
+   var id=new Identifier{size=(uint)Marshal.SizeOf(typeof(Identifier)),hwnd=Handle,id=IconId};
+   Rect r;
+   return added&&Shell_NotifyIconGetRect(ref id,out r)==0&&r.r>r.l&&r.b>r.t?Rectangle.FromLTRB(r.l,r.t,r.r,r.b):Rectangle.Empty;
+ }
+ public static void RequestSettings() {PostMessage(new IntPtr(0xFFFF),OpenMsg,IntPtr.Zero,IntPtr.Zero);}
+ public void Foreground() {SetForegroundWindow(Handle);}
+ public void ResetFocus(){var a=Item();if(added)Shell_NotifyIcon(3,ref a);}
+ protected override void WndProc(ref Message m){
+   if(m.Msg==taskbar){added=false;Ensure();}
+   else if(m.Msg==OpenMsg){if(Open!=null)Open();}
+   else if(m.Msg==Callback){
+     int e=(int)((ulong)m.LParam.ToInt64()&0xFFFF);
+     if(e==0x406){if(Hover!=null)Hover();}
+     else if(e==0x407){if(Leave!=null)Leave();}
+     else if(e==0x200){if(Motion!=null)Motion();}
+     else if((modern&&(e==0x400||e==0x401))||(!modern&&e==0x202)){if(Open!=null)Open();}
+     else if((modern&&e==0x7B)||(!modern&&e==0x205)){
+       if(Menu!=null){
+         long a=m.WParam.ToInt64();Point p=modern?new Point(unchecked((short)(a&0xFFFF)),unchecked((short)((a>>16)&0xFFFF))):Cursor.Position;
+         if(!Screen.AllScreens.Any(z=>z.Bounds.Contains(p)))p=Cursor.Position;
+         Menu(p);
+       }
+     }
+   }else base.WndProc(ref m);
+ }
+ public void Dispose(){if(added){var a=Item();Shell_NotifyIcon(2,ref a);added=false;}if(Handle!=IntPtr.Zero)DestroyHandle();}
+}
+static class TrayTheme {
+ internal static readonly Color Bg=Color.FromArgb(22,36,45), Card=Color.FromArgb(32,51,59), Line=Color.FromArgb(62,83,89),
+ High=Color.FromArgb(238,248,244), Dim=Color.FromArgb(169,193,190), Green=Color.FromArgb(124,225,187), Low=Color.FromArgb(255,175,125);
+ public static Label Label(string text,int x,int y,int w,int h,int size,Color fg,bool bold=false){
+   return new Label{Text=text,Bounds=new Rectangle(x,y,w,h),ForeColor=fg,Font=new Font("Microsoft YaHei UI",size,bold?FontStyle.Bold:FontStyle.Regular),TextAlign=ContentAlignment.MiddleLeft,AutoEllipsis=true,UseMnemonic=false};
+ }
+ public static Button Button(string text,int x,int y,int w,int h){
+   var b=new Button{Text=text,Bounds=new Rectangle(x,y,w,h),ForeColor=High,BackColor=Card,FlatStyle=FlatStyle.Flat,Font=new Font("Microsoft YaHei UI",9),UseVisualStyleBackColor=false};
+   b.FlatAppearance.BorderColor=Line;b.FlatAppearance.MouseOverBackColor=Color.FromArgb(43,69,74);return b;
+ }
+}
+sealed class HoverCard:Form {
+ readonly Label[] names=new Label[4], levels=new Label[4];
+ readonly Meter[] meters=new Meter[4];
+ readonly Label footer, empty;
+ readonly System.Windows.Forms.Timer fade=new System.Windows.Forms.Timer{Interval=18};
+ public int ShownRows {get;private set;} public string FirstReading {get{return levels[0].Text;}}
+ public HoverCard(){
+   Text="外设电量预览";FormBorderStyle=FormBorderStyle.None;TopMost=true;ShowInTaskbar=false;StartPosition=FormStartPosition.Manual;
+   BackColor=TrayTheme.Bg;ClientSize=new Size(302,122);AutoScaleMode=AutoScaleMode.Dpi;AutoScaleDimensions=new SizeF(96,96);
+   Controls.Add(TrayTheme.Label("外设电量",15,10,245,29,14,TrayTheme.High,true));
+   empty=TrayTheme.Label("正在读取设备…",16,42,268,30,10,TrayTheme.Dim);Controls.Add(empty);
+   footer=TrayTheme.Label("点图标打开设置",15,84,272,23,9,TrayTheme.Dim);Controls.Add(footer);
+   for(int i=0;i<4;i++){
+     names[i]=TrayTheme.Label("",16,44+i*34,208,21,9,TrayTheme.High);
+     levels[i]=TrayTheme.Label("",225,44+i*34,58,22,11,TrayTheme.Green,true);levels[i].TextAlign=ContentAlignment.MiddleRight;
+     meters[i]=new Meter{Bounds=new Rectangle(16,68+i*34,267,4)};
+     Controls.Add(names[i]);Controls.Add(levels[i]);Controls.Add(meters[i]);
+   }
+   fade.Tick+=(s,e)=>{if(!Visible){fade.Stop();return;}Opacity=Math.Min(.98,Opacity+.16);if(Opacity>=.98)fade.Stop();};
+ }
+ protected override bool ShowWithoutActivation {get{return true;}}
+ protected override CreateParams CreateParams {get{var p=base.CreateParams;p.ExStyle|=0x08000080;return p;}}
+ protected override void WndProc(ref Message m){if(m.Msg==0x84){m.Result=new IntPtr(-1);return;}base.WndProc(ref m);}
+ protected override void OnPaint(PaintEventArgs e){base.OnPaint(e);using(var p=new Pen(TrayTheme.Line))e.Graphics.DrawRectangle(p,0,0,Width-1,Height-1);}
+ protected override void Dispose(bool b){if(b)fade.Dispose();base.Dispose(b);}
+ public void Render(Snapshot snapshot,Func<Reading,string> label,bool scanned){
+   var rows=snapshot.Rows.OrderByDescending(r=>r.Level>=0).Take(4).ToArray();ShownRows=rows.Length;
+   float scale=names[0].Height/21.0f;
+   for(int i=0;i<4;i++){
+      bool active=i<rows.Length;
+      names[i].Visible=active;levels[i].Visible=active;meters[i].Visible=active;
+      if(!active)continue;
+      var a=rows[i];names[i].Text=label(a);levels[i].Text=a.Level<0?"—":a.Level+"%"+(a.Charging?" ⚡":"");
+      levels[i].ForeColor=a.Level<0?TrayTheme.Dim:a.Level<=20?TrayTheme.Low:TrayTheme.Green;
+      meters[i].Level=a.Level;meters[i].Invalidate();
+   }
+   empty.Visible=rows.Length==0;
+   empty.Text=!scanned?"正在读取设备…":snapshot.Warning!=""?snapshot.Warning:"未识别到可展示的设备";
+   footer.Top=(int)((rows.Length==0?78:48+rows.Length*34)*scale);
+   footer.Text=snapshot.Rows.Count>4?"另有 "+(snapshot.Rows.Count-4)+" 台 · 点击查看设备列表":"点图标打开设置";
+   ClientSize=new Size(ClientSize.Width,footer.Bottom+8);
+ }
+ internal static Point Place(Rectangle anchor,Rectangle work,Size size) {
+   int x=Math.Max(work.Left+4,Math.Min(anchor.Right-size.Width,work.Right-size.Width-4));
+   int y=anchor.Top-size.Height-7;
+   if(y<work.Top+4)y=anchor.Bottom+7;
+   y=Math.Max(work.Top+4,Math.Min(y,work.Bottom-size.Height-4));
+   return new Point(x,y);
+ }
+ public void DisplayAt(Rectangle anchor){
+   Location=Place(anchor,Screen.FromRectangle(anchor).WorkingArea,Size);
+   if(Visible)return;
+   Opacity=.65;Show();Location=Place(anchor,Screen.FromRectangle(anchor).WorkingArea,Size);fade.Start();
+ }
+ sealed class Meter:Control {
+   public int Level=-1;
+   protected override void OnPaint(PaintEventArgs e){
+      e.Graphics.Clear(TrayTheme.Line);
+      if(Level>=0)using(var b=new SolidBrush(Level<=20?TrayTheme.Low:TrayTheme.Green))
+        e.Graphics.FillRectangle(b,0,0,(int)(Width*Level/100.0),Height);
+   }
+ }
+}
+sealed class TrayController:ApplicationContext {
+ readonly TrayPreferences prefs; readonly bool diagnostic;
+ readonly FloatWindow panel=new FloatWindow();
+ readonly HoverCard card=new HoverCard();
+ readonly ShellIcon icon;
+ readonly Icon appIcon;
+ readonly System.Windows.Forms.Timer delay=new System.Windows.Forms.Timer{Interval=380},watch=new System.Windows.Forms.Timer{Interval=130},
+   reconnect=new System.Windows.Forms.Timer{Interval=3000};
+ readonly ContextMenuStrip menu=new ContextMenuStrip();
+ readonly ToolStripMenuItem overlay;
+ Rectangle anchor;bool firstIdle=true,shutting,settingsWrite;Form settings;CheckBox visible;Label summary;
+ public TrayController(bool probe=false){
+   diagnostic=probe; prefs=new TrayPreferences(probe?Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"tray-probe-settings.txt"):TrayPreferences.LocalPath());
+   appIcon=Icon.ExtractAssociatedIcon(Application.ExecutablePath);
+   icon=new ShellIcon(appIcon??SystemIcons.Application);
+   icon.Open+=OpenSettings;
+   icon.Hover+=()=>{delay.Stop();ShowCard();};
+   icon.Motion+=()=>{if(!delay.Enabled&&!card.Visible&&!menu.Visible)delay.Start();};
+   icon.Leave+=HideCard;
+   icon.Menu+=p=>{HideCard();overlay.Checked=panel.Visible;icon.Foreground();menu.Show(p);};
+   menu.Items.Add("设置",null,(s,e)=>OpenSettings());
+   overlay=new ToolStripMenuItem("显示悬浮窗",null,(s,e)=>SetOverlay(!panel.Visible,true));menu.Items.Add(overlay);
+   menu.Items.Add("设备列表",null,(s,e)=>ShowDevices());
+   menu.Items.Add("刷新电量",null,(s,e)=>panel.RefreshReadings());
+   menu.Items.Add(new ToolStripSeparator());
+   menu.Items.Add("退出",null,(s,e)=>ExitThread());menu.Closed+=(s,e)=>icon.ResetFocus();
+   delay.Tick+=(s,e)=>{delay.Stop();ShowCard();};
+   watch.Tick+=(s,e)=>{
+     if(!card.Visible)return;
+     var actual=icon.Bounds();if(actual!=Rectangle.Empty)anchor=actual;
+     var a=anchor;a.Inflate(5,5);
+     if(!a.Contains(Cursor.Position))HideCard();
+   };
+   reconnect.Tick+=(s,e)=>{if(icon.Ensure())reconnect.Stop();};
+   panel.DataChanged+=()=>{
+      UpdateSettings();if(card.Visible){card.Render(panel.Data,panel.DisplayLabel,panel.Scanned);card.DisplayAt(anchor);}
+   };
+   panel.FormClosing+=(s,e)=>{
+      if(!shutting&&e.CloseReason==CloseReason.UserClosing){e.Cancel=true;SetOverlay(false,true);}
+   };
+   Application.Idle+=Start;
+ }
+ void Start(object s,EventArgs e){
+   if(!firstIdle)return;firstIdle=false;Application.Idle-=Start;
+   var handle=panel.Handle;
+   if(!icon.Ensure()){reconnect.Start();OpenSettings();}
+   panel.StartMonitoring();
+   if(!diagnostic&&prefs.FloatEnabled)SetOverlay(true,false);
+   if(diagnostic)Probe();
+ }
+ async void Probe(){
+   string log=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"tray-check.txt");
+   try {
+     if(!icon.Ensure()||panel.Visible)throw new Exception("Tray startup or overlay default failed");
+     for(int i=0;i<80&&!panel.Scanned;i++)await Task.Delay(100);
+     if(!panel.Scanned)throw new Exception("No scan result");
+     var work=Screen.PrimaryScreen.WorkingArea;
+     var rect=new Rectangle(work.Right-36,work.Bottom,24,24);
+     card.Render(panel.Data,panel.DisplayLabel,panel.Scanned);
+     if(card.ShownRows!=Math.Min(4,panel.Data.Rows.Count))throw new Exception("Wrong preview rows");
+     var pos=HoverCard.Place(rect,work,card.Size);
+     if(!work.Contains(new Rectangle(pos,card.Size)))throw new Exception("Hover card outside work area");
+     card.DisplayAt(rect);
+     if(!card.Visible||card.ShowInTaskbar)throw new Exception("Hover card window state");
+     HideCard();
+     SetOverlay(true,true);
+     if(!panel.Visible||!prefs.FloatEnabled)throw new Exception("Overlay preference did not turn on");
+     SetOverlay(false,true);
+     if(panel.Visible||prefs.FloatEnabled)throw new Exception("Overlay preference did not turn off");
+     OpenSettings();
+     if(!settings.Visible||visible.Checked)throw new Exception("Settings did not reflect overlay state");
+     settings.Close();
+     File.WriteAllText(log,"PASS tray registration, initial hidden overlay, card rendering and placement, settings, toggle persistence, rows="
+       +card.ShownRows+", first="+card.FirstReading);
+   }catch(Exception e){Environment.ExitCode=1;File.WriteAllText(log,e.ToString());}
+   finally{try{File.Delete(Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"tray-probe-settings.txt"));}catch{}ExitThread();}
+ }
+ void ShowCard(){
+   if(shutting||menu.Visible)return;
+   anchor=icon.Bounds();Point p=Cursor.Position;
+   if(anchor==Rectangle.Empty)anchor=new Rectangle(p.X-8,p.Y-8,16,16);
+   var hit=anchor;hit.Inflate(5,5);if(!hit.Contains(p))return;
+   card.Render(panel.Data,panel.DisplayLabel,panel.Scanned);card.DisplayAt(anchor);watch.Start();
+ }
+ void HideCard(){delay.Stop();watch.Stop();if(card.Visible)card.Hide();}
+ void SetOverlay(bool show,bool persist) {
+   if(persist)try{prefs.Save(show);}catch{if(summary!=null&&!summary.IsDisposed)summary.Text="设置未能保存，下次将沿用原设置。";}
+   if(show){if(!panel.Visible)panel.Show();}
+   else if(panel.Visible)panel.Hide();
+   if(visible!=null&&!visible.IsDisposed){settingsWrite=true;visible.Checked=show;settingsWrite=false;}
+ }
+ void ShowDevices(){HideCard();panel.OpenDevices(settings!=null&&!settings.IsDisposed?settings:null);}
+ void UpdateSettings(){
+   if(summary==null||summary.IsDisposed)return;
+   if(!panel.Scanned){summary.Text="正在读取设备…";return;}
+   var s=panel.Data;
+   summary.Text=s.Rows.Count+" 台已识别，"+s.Rows.Count(r=>r.Level>=0)+" 台有电量";
+   if(s.Warning!="")summary.Text+="  ·  "+s.Warning;
+ }
+ void OpenSettings(){
+   HideCard();
+   if(settings!=null&&!settings.IsDisposed){settings.Show();settings.Activate();return;}
+   settings=new Form{Text="外设电量设置",Icon=appIcon,FormBorderStyle=FormBorderStyle.FixedSingle,MinimizeBox=false,MaximizeBox=false,
+      StartPosition=FormStartPosition.CenterScreen,ClientSize=new Size(405,271),BackColor=TrayTheme.Bg,ForeColor=TrayTheme.High,
+      AutoScaleMode=AutoScaleMode.Dpi,AutoScaleDimensions=new SizeF(96,96)};
+   settings.Controls.Add(TrayTheme.Label("外设电量",19,12,365,39,20,TrayTheme.High,true));
+   settings.Controls.Add(TrayTheme.Label("平时留在托盘，需要时再看。",21,55,352,23,10,TrayTheme.Dim));
+   var section=new Panel{Bounds=new Rectangle(20,92,365,77),BackColor=TrayTheme.Card}; settings.Controls.Add(section);
+   visible=new CheckBox{Text="显示桌面悬浮窗",Bounds=new Rectangle(13,11,325,26),ForeColor=TrayTheme.High,
+      Font=new Font("Microsoft YaHei UI",11,FontStyle.Bold),Checked=panel.Visible,UseVisualStyleBackColor=false,BackColor=TrayTheme.Card};
+   section.Controls.Add(visible);visible.CheckedChanged+=(s,e)=>{if(!settingsWrite)SetOverlay(visible.Checked,true);};
+   section.Controls.Add(TrayTheme.Label("始终置顶，可拖动；关闭它不会退出程序。",15,43,330,24,9,TrayTheme.Dim));
+   summary=TrayTheme.Label("",21,176,360,23,9,TrayTheme.Dim);settings.Controls.Add(summary);
+   var devices=TrayTheme.Button("设备列表",20,215,110,34);devices.Click+=(s,e)=>ShowDevices();settings.Controls.Add(devices);
+   var refresh=TrayTheme.Button("立即刷新",139,215,110,34);refresh.Click+=(s,e)=>panel.RefreshReadings();settings.Controls.Add(refresh);
+   var quit=TrayTheme.Button("关闭设置",275,215,110,34);quit.Click+=(s,e)=>settings.Close();settings.Controls.Add(quit);
+   UpdateSettings();settings.Show();settings.Activate();
+ }
+ protected override void ExitThreadCore(){
+   if(!shutting){
+     shutting=true;Application.Idle-=Start;HideCard();delay.Dispose();watch.Dispose();reconnect.Dispose();menu.Dispose();
+     icon.Dispose();card.Dispose();if(settings!=null&&!settings.IsDisposed)settings.Dispose();panel.CloseDevices();panel.Dispose();
+     if(appIcon!=null)appIcon.Dispose();
+   }
+   base.ExitThreadCore();
+ }
+}
+
 static class PortableProgram {
  [STAThread] static void Main(string[] args) {
    if(args.Length>0&&args[0]=="--check"){
@@ -523,12 +809,14 @@ static class PortableProgram {
      }catch(Exception e){File.WriteAllText(Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"check-v2.txt"),e.ToString());Environment.ExitCode=1;}
      return;
    }
-   bool first;using(var one=new Mutex(true,@"Local\PeripheralBatteryFloatV2",out first)){
-      if(!first)return;
-      Application.EnableVisualStyles();Application.SetCompatibleTextRenderingDefault(false);Application.Run(new FloatWindow());
+   bool first;using(var one=new Mutex(true,@"Local\PeripheralBatteryFloatV3",out first)){
+      if(!first){ShellIcon.RequestSettings();return;}
+      Application.EnableVisualStyles();Application.SetCompatibleTextRenderingDefault(false);
+      Application.Run(new TrayController(args.Length>0&&args[0]=="--tray-check"));
    }
  }
 }
+
 
 
 

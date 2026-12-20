@@ -2,11 +2,11 @@
 
 一款 Windows 小工具，把鼠标、键盘和耳机的剩余电量放进一个可拖动、始终置顶的小窗口。无需管理员权限，不联网，也不需要注册账号。
 
-## 下载使用
+## 使用方式
 
-1. 到 [Releases](https://github.com/LightKYhh/peripheral-battery-float/releases) 下载 **PeripheralBatteryFloat-v2.2.0-win.zip**。
-2. 解压后双击 **PeripheralBatteryFloat.exe**。首次打开会自动扫描已连接设备。
-3. 拖动标题移动窗口；点「刷新」可以立刻读数，窗口打开时也会每两分钟刷新。
+1. 到 [Releases](https://github.com/LightKYhh/peripheral-battery-float/releases) 下载 最新便携包。
+2. 解压后双击 **PeripheralBatteryFloat.exe**。首次打开会自动扫描已连接设备；2.3 起默认只在任务栏托盘运行。
+3. 鼠标停在托盘电池图标上可预览电量；点击图标打开设置。勾选「显示桌面悬浮窗」后可拖动标题移动它。右键托盘图标可立即刷新或退出。运行期间每两分钟刷新。
 4. 「设备列表」会列出已识别的设备，即使该设备无法提供电量。选中一项后点「重命名」或按 **F2**；清空昵称再保存即可恢复原名。
 
 支持 Windows 10 或 Windows 11，建议使用系统自带的 .NET Framework 4.8。程序未签名；若系统提示风险，先核对下载来源和 SHA-256，不需要关闭杀毒软件。
@@ -32,3 +32,4 @@
 ## 数据
 
 昵称保存在当前 Windows 用户目录下的应用数据中。程序不联网、不记录按键、不自动启动，不更改 HID 配置、固件或配对。便携包不包含昵称、日志或硬件标识。协议来源见 [第三方参考](THIRD_PARTY_NOTICES.md)。
+
