@@ -1,0 +1,9 @@
+/dist/
+/bin/
+/obj/
+*.exe
+*.pdb
+*.zip
+check*.txt
+device-names.xml
+*.tmp
